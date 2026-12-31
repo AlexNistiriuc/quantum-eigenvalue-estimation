@@ -6,8 +6,8 @@ from scipy.optimize import OptimizeResult, minimize
 import warnings
 from vqe.vqe_code.simulator_backend import build_simulator
 
-from ansatz_factory import create_TwoLocal, create_UCCSD
-from simulations import simulation, simulation_batch
+from vqe.vqe_code.ansatz_factory import create_TwoLocal, create_UCCSD
+from vqe.vqe_code.simulations import simulation, simulation_batch
 
 def run_vqe(
     hamiltonian,

@@ -4,7 +4,7 @@ import qiskit as qk
 from qiskit_aer import AerSimulator
 import numpy as np
 from qiskit.quantum_info import Operator, Statevector
-from simulator_backend import build_simulator
+from vqe.vqe_code.simulator_backend import build_simulator
 
 def validate_pauli_string(pauli_str, qc):
     """
