@@ -98,7 +98,7 @@ def build_qpe_circuit(psi_vector: np.ndarray,
 
     # StatePreparation instead of initialize: initialize starts with a reset,
     # which forces the simulator to re-run the whole evolution for every shot.
-    qc.append(StatePreparation(psi_vector), state_reg)
+    qc.append(StatePreparation(psi_vector, label='psi'), state_reg)
 
     # put an Hadamard's gate on each phase register
     qc.h(phase_reg)

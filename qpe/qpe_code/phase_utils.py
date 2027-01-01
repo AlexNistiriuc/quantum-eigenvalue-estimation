@@ -41,6 +41,7 @@ WEIGHT_TOL = 1e-6
 class _Tee:
     def __init__(self, *streams):
         self.streams = streams
+        self.encoding = getattr(streams[0], "encoding", None) or "utf-8"
 
     def write(self, text):
         for s in self.streams:
@@ -332,6 +333,19 @@ def compute_estimates(counts, tau, h_I, hbar=1.0, window=2, E_ref=None, nuc_ener
             est["total_energy"] = float(energies[name] + nuc_energy)
         out[name] = est
     return out
+
+
+def analyse_run(counts_arr, tau, hbar, h_I, theory_phases, theory_weights, levels,
+                window=2, nuc_energy=None):
+    """Theory P(l), reference level and the four estimates for one QPE run."""
+    N = len(counts_arr)
+    theory = theoretical_distribution(theory_phases, theory_weights, N)
+    ref = reference_level(levels)
+    est = compute_estimates(counts_arr, tau, h_I, hbar, window=window, E_ref=ref["energy"],
+                            nuc_energy=nuc_energy)
+    est["peak"]["probability_measured"] = est["peak_count"] / est["shots"]
+    est["peak"]["probability_theory"] = float(theory[est["peak_l"]])
+    return theory, ref, est
 
 
 def print_estimates(est, ref=None, nuc_energy=None, theory=None):

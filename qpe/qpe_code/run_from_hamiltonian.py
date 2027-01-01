@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
+# Notation (thesis): m control qubits = --n, t target qubits, tau = --t.
 from pathlib import Path
 
 import argparse
 import os
 import time
-from contextlib import redirect_stdout
 
 import numpy as np
 
 try:
     from .io_utils import load_matrix_spec, build_unitary_from_hamiltonian
-    from .matrix_utils import eigendecompose, unitary_eigenphases
-    from .qpe_runner import run_qpe
+    from .matrix_utils import eigendecompose
+    from .qpe_runner import run_qpe, POWER_MODES
     from .qpe_graph import plot
+    from . import phase_utils as pu
 except ImportError:
     import sys
 
@@ -21,12 +22,14 @@ except ImportError:
         sys.path.insert(0, str(repo_root))
 
     from qpe.qpe_code.io_utils import load_matrix_spec, build_unitary_from_hamiltonian
-    from qpe.qpe_code.matrix_utils import eigendecompose, unitary_eigenphases
-    from qpe.qpe_code.qpe_runner import run_qpe
+    from qpe.qpe_code.matrix_utils import eigendecompose
+    from qpe.qpe_code.qpe_runner import run_qpe, POWER_MODES
     from qpe.qpe_code.qpe_graph import plot
+    from qpe.qpe_code import phase_utils as pu
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_INPUT = REPO_ROOT / "molecules" / "Hamiltonian_8x8_example.json"
 
 
 def _ensure_repo_root_cwd():
@@ -36,214 +39,156 @@ def _ensure_repo_root_cwd():
 def is_power_of_two(n):
     return (n & (n - 1) == 0) and n > 0
 
-def main():
-    _ensure_repo_root_cwd()
-    parser = argparse.ArgumentParser(description="Run QPE from a Hamiltonian or Unitary JSON file.")
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Run QPE from a Hamiltonian JSON file.")
+    parser.add_argument('hamiltonian', nargs='?', default=None,
+                        help=f'Path to the Hamiltonian JSON (default: {DEFAULT_INPUT.relative_to(REPO_ROOT)}).')
     parser.add_argument('--n', type=int, default=4, help='Number of phase (ancilla) qubits.')
     parser.add_argument('--shots', type=int, default=1024, help='Number of shots (measurements).')
-    parser.add_argument('--evec-index', type=int, default=0, help='Run QPE on the k-th eigenvector of H (after sorting eigenvalues).')
-    parser.add_argument('--run-all-eigenstates', default=False, action='store_true', help='Run QPE for every eigenstate of H (slow for large dim).')
-    parser.add_argument('--psi-coefs', type=str, default="0.5,0,0,1,0,0,0,0", help='Override psi by a comma-separated list of complex coefficients (e.g. "1,0.5+0.5j,0,...").')
-    parser.add_argument('--psi-eig', type=str, default="0,1,2,3,4,5,6,7", help='Override psi by a comma-separated list of eigenvector indices (e.g. "0,2" for the 1st and 3rd eigenvectors).')
-    parser.add_argument('--t', type=float, default=0.6, help='Evolution time t (overrides JSON t = 1.0 if provided).')
-    parser.add_argument('--hbar', type=float, default=1, help='Reduced Planck constant (overrides JSON hbar = 1.0 if provided).')
-    args = parser.parse_args()
+    parser.add_argument('--evec-index', type=int, default=None,
+                        help='Run QPE on the k-th eigenvector of H (eigenvalues sorted ascending). Default 0.')
+    parser.add_argument('--run-all-eigenstates', default=False, action='store_true',
+                        help='Run QPE for every eigenstate of H (one JSON with one entry per eigenstate).')
+    parser.add_argument('--psi-coefs', type=str, default=None,
+                        help='Complex coefficients of psi on the eigenvectors listed in --psi-eig (e.g. "1,0.5").')
+    parser.add_argument('--psi-eig', type=str, default=None,
+                        help='Eigenvector indices used with --psi-coefs (e.g. "0,3").')
+    parser.add_argument('--t', type=float, default=0.6, help='Evolution time tau (overrides the JSON value).')
+    parser.add_argument('--hbar', type=float, default=1, help='Reduced Planck constant (overrides the JSON value).')
+    parser.add_argument('--peak-window', type=int, default=2,
+                        help='Points per side around the peak used by the neighbour mean and the fit.')
+    parser.add_argument('--seed', type=int, default=None, help='Seed for transpilation and simulation.')
+    parser.add_argument('--power-mode', choices=POWER_MODES, default='matrix',
+                        help='"matrix": one controlled U^(2^k) per control qubit; "repeat": 2^k controlled U gates.')
+    return parser.parse_args(argv)
 
 
-    base_dir = Path(__file__).resolve().parent
-    path = base_dir.parent.parent / "molecules" / "Hamiltonian_8x8_example.json"
+def select_state(args, V):
+    """Initial state from --psi-coefs/--psi-eig or --evec-index (default 0)."""
+    combo = args.psi_coefs is not None or args.psi_eig is not None
+    if combo and args.evec_index is not None:
+        raise SystemExit("error: use either --psi-coefs/--psi-eig or --evec-index, not both.")
+    if combo:
+        if args.psi_coefs is None or args.psi_eig is None:
+            raise SystemExit("error: --psi-coefs and --psi-eig must be given together.")
+        coefs = pu.parse_csv_complex(args.psi_coefs)
+        idxs = pu.parse_csv_ints(args.psi_eig)
+        psi = pu.psi_from_eigenvectors(coefs, idxs, V)
+        return psi, "superposition " + pu.describe_combination(coefs, [f"v{j}" for j in idxs])
+    k = 0 if args.evec_index is None else args.evec_index
+    if not 0 <= k < V.shape[1]:
+        raise SystemExit(f"error: --evec-index must be between 0 and {V.shape[1] - 1}.")
+    return V[:, k].astype(np.complex128), f"eigenvector v{k}"
 
-    # target results directory (do not create extra subdirectories)
-    results_root = base_dir.parent / "qpe_results" / "Hamiltonian_8x8"
-    if not results_root.exists():
-        raise FileNotFoundError(f"Expected results directory does not exist: {results_root}. Please create it or adjust the path.")
 
-    # create a timestamped main run log file in results_root and capture
+def main(argv=None):
+    _ensure_repo_root_cwd()
+    args = parse_args(argv)
+    path = Path(args.hamiltonian).resolve() if args.hamiltonian else DEFAULT_INPUT
+    if not path.exists():
+        raise FileNotFoundError(f"Hamiltonian JSON not found: {path}")
+
+    results_root = REPO_ROOT / "qpe" / "qpe_results" / path.stem
+    results_root.mkdir(parents=True, exist_ok=True)
     timestamp = time.strftime("%Y-%m-%d_%H.%M.%S")
     main_log = results_root / f"{timestamp}_run.log"
-    # Capture loading and Hamiltonian analysis output into main_log
-    with open(main_log, 'w', encoding='utf-8') as main_lf:
-        with redirect_stdout(main_lf):
-            print(f"Loading matrix specification from: {path}")
-            spec = load_matrix_spec(path)
-    # override t and hbar from CLI if provided
-    if args.t is not None:
+    json_path = results_root / f"{timestamp}_run.json"
+    t_start = time.time()
+
+    with pu.tee_output(main_log, "w"):
+        print(f"Loading matrix specification from: {path}")
+        spec = load_matrix_spec(path)
+        if spec.get('kind') != 'hamiltonian':
+            raise SystemExit("error: this script needs a JSON with 'H' (Hamiltonian); energies are undefined for a bare 'U'.")
         spec['t'] = float(args.t)
-    if args.hbar is not None:
         spec['hbar'] = float(args.hbar)
-    # if H present, recompute U with possibly overridden t/hbar
-    if spec.get('kind') == 'hamiltonian' and 'H' in spec:
-        spec['U'] = build_unitary_from_hamiltonian(spec['H'], spec['t'], spec.get('hbar', 1.0))
-    dim = spec['dim']
-    if not is_power_of_two(dim):
-        raise ValueError(f"Dimension {dim} is not a power of two. QPE circuit expects 2^m dimension.")
-    
+        tau, hbar = spec['t'], spec['hbar']
+        H = spec['H']
+        U = build_unitary_from_hamiltonian(H, tau, hbar)
+        dim = spec['dim']
+        if not is_power_of_two(dim):
+            raise ValueError(f"Dimension {dim} is not a power of two. QPE circuit expects 2^m dimension.")
 
-    shots = args.shots
-    n = args.n
+        n = args.n
+        N = 2 ** n
+        t_qubits = int(np.log2(dim))
+        print(f"System qubits (t): {t_qubits} (dim={dim})")
+        print(f"Phase qubits (m): {n}   N = 2^m = {N}")
+        print(f"tau = {tau}   hbar = {hbar}   shots = {args.shots}   seed = {args.seed}   power mode = {args.power_mode}")
 
-    m = int(np.log2(dim))
-    print(f"System qubits (m): {m} (dim={dim})")
-    print(f"Phase qubits (n): {args.n}")
+        # eigenpairs (sorted ascending by eigh)
+        E, V = eigendecompose(H)
+        E = np.real(E)
+        phis = pu.energy_to_phase(E, tau, hbar)
 
-    U = spec['U']
-    psi = spec['psi']
+        # h_I = Tr(H)/dim, L from the Pauli decomposition of H
+        h_I = float(np.real(np.trace(H))) / dim
+        L = pu.pauli_lambda(pu.pauli_terms_from_matrix(H))
+        alias = pu.aliasing_check(E, tau, h_I, L, hbar)
+        print()
+        pu.print_aliasing(alias, tau)
 
-    #if file contains H, compute eigenpairs (eigenvalue E and eigenvector V), order them, copmute phases, and check consistency with U
-    V = None
-    E = None
-    if spec.get('kind') == 'hamiltonian':
-        # The detailed prints for the Hamiltonian analysis were captured in the
-        # main_log above up to the spec load; continue writing analysis into
-        # the same main_log file so everything about the Hamiltonian study is
-        # in one document.
-        with open(main_log, 'a', encoding='utf-8') as main_lf:
-            with redirect_stdout(main_lf):
-                H = spec['H']
-                E, V = eigendecompose(H)
+        print("\nEigenvalues E_j and phases phi_j = (-E_j tau)/(2 pi hbar) mod 1:")
+        for j, (Ej, phj) in enumerate(zip(E, phis)):
+            print(f"  j={j}: E = {Ej:.6f}   phi = {pu.fmt_phase(phj)}   l expected = {pu.expected_l(Ej, tau, N, hbar):.2f}")
 
-                # numeric safety: eigenvalues of Hermitian H should be real
-                E = np.real(E)
-                # sort ascending by energy and reorder eigenvectors accordingly
-                sort_order = np.argsort(E)
-                E = E[sort_order]
-                V = V[:, sort_order]
-                # compute phases phi = (-E * t) / (2*pi * hbar) mod 1
-                t = spec.get('t', 1.0)
-                h_bar = spec.get('hbar', 1.0)
-                phis = ((-E * t) / (2 * np.pi * h_bar)) % 1.0
+        print("\nConsistency check: ||U v_j - exp(-i E_j tau / hbar) v_j|| (should be ~0)")
+        for j in range(len(E)):
+            resid = np.linalg.norm(U @ V[:, j] - np.exp(-1j * tau * E[j] / hbar) * V[:, j])
+            print(f"  j={j:2d}: resid={resid:.3e}")
 
-                print("Eigenvalues E_j and phases phi_j (phi = (-E t)/(2π) mod 1):")
-                for j, (Ej, phj) in enumerate(zip(E, phis)):
-                    print(f"--- eigen {j} ---")
-                    print(f"eigenval {j}: {Ej:.6f}")
-                    print(f"eigenvect {j}: {np.round(V[:, j], 6)}")
-                    unitary_eigval = np.exp(-1j * t * Ej / h_bar)
-                    phase = np.angle(unitary_eigval)
-                    linear_phase = (phase / (2 * np.pi)) % 1.0
-                    print(f"> Unitary eigenvalue (from E): {unitary_eigval}")
-                    print(f"--> Phase [rad]: {phase:.6f}")
-                    print(f"--> Phase [degree]: {phase*180/np.pi:.1f}°")
-                    print(f"--> Phase [in units of 2pi]: {linear_phase:.6f}\n")
+        record = pu.base_record(system=path.stem, m=n, t_qubits=t_qubits, tau=tau, hbar=hbar, shots=args.shots,
+                                seed=args.seed, power_mode=args.power_mode,
+                                trotter={"used": False, "steps": None}, aliasing=alias, nuc_energy=None)
+        record["input_file"] = str(path)
 
-                # optional: eigen-decomposition of U for debug/consistency
-                U_eigvals, U_evecs = np.linalg.eig(U)
-                print("Eigenvalues of U (sample):", np.round(U_eigvals, 6))
-                print("Absolute values (should be 1):", np.round(np.abs(U_eigvals), 6))
+        def one_run(psi, description, png_name):
+            levels = pu.eigen_levels(E, V, psi)
+            print(f"\nInitial state: {description}")
+            pu.print_levels(levels)
+            t0 = time.time()
+            counts, circuit = run_qpe(psi, U, n=n, shots=args.shots, power_mode=args.power_mode, seed=args.seed)
+            elapsed = time.time() - t0
+            counts_arr = pu.counts_to_array(counts, n)
+            weights = np.abs(V.conj().T @ psi) ** 2
+            theory, ref, est = pu.analyse_run(counts_arr, tau, hbar, h_I, phis, weights, levels,
+                                              window=args.peak_window)
+            pu.print_estimates(est, ref=ref, theory=theory)
+            print(f"QPE time: {elapsed:.3f} s   applications of U(tau): {2 ** n - 1}")
+            output_file = results_root / png_name
+            plot(counts_arr, best_k=est["peak_l"], n=n, shots=args.shots, output_dir=str(output_file),
+                 energy=est["peak"]["energy"])
+            entry = pu.run_entry(counts_arr, theory, est, ref, None, n, elapsed)
+            entry["initial_state"] = pu.state_record(description, psi, levels)
+            entry["plot"] = str(output_file)
+            return entry, circuit
 
-                # consistency check: U v_j ≈ exp(-i E_j t) v_j
-                print("\nConsistency check: ||U v_j - exp(-i E_j t / hbar) v_j|| (should be ~0)")
-                for j in range(len(E)):
-                    v = V[:, j]
-                    lhs = U @ v
-                    rhs = np.exp(-1j * t * E[j] / h_bar) * v
-                    resid = np.linalg.norm(lhs - rhs)
-                    print(f" j={j:2d}: resid={resid:.3e}")
+        if args.run_all_eigenstates:
+            if args.psi_coefs or args.psi_eig or args.evec_index is not None:
+                print("NOTE: --run-all-eigenstates ignores --psi-coefs/--psi-eig/--evec-index.")
+            record["eigenstates"] = []
+            for k in range(dim):
+                print(f"\n=== Eigenstate {k} run ===")
+                entry, _ = one_run(V[:, k].astype(np.complex128), f"eigenvector v{k}",
+                                   f"{timestamp}_eigenstate_{k}.png")
+                entry["eigenstate_index"] = k
+                record["eigenstates"].append(entry)
+        else:
+            psi, description = select_state(args, V)
+            print("\n=== Single run ===")
+            entry, circuit = one_run(psi, description, f"{timestamp}_single_run.png")
+            record["run"] = entry
+            if circuit.size() <= 40:
+                print(circuit.draw(fold=80, output='text'))
+            else:
+                print(f"Circuit: {circuit.num_qubits} qubits, ops {dict(circuit.count_ops())} (too large to draw)")
 
-                # compute simple t_max recommendation to avoid phase wrapping: t_max = 2π hbar / DeltaE_max
-                DeltaE_max = E.max() - E.min()
-                t_max = (2.0 * np.pi * h_bar) / DeltaE_max
-                print(f"\nSuggested t_max to avoid phase wrapping: DeltaE_max = {DeltaE_max:.6e}; t_max = {t_max:.6e} (hbar={h_bar})")
-                if t >= t_max:
-                    print("WARNING: chosen t >= t_max -> some phases may wrap modulo 2π.")
-    
-    # If requested, run QPE for every eigenstate
-    if args.run_all_eigenstates:
-        if spec.get('kind') != 'hamiltonian' or V is None:
-            raise ValueError('--run-all-eigenstates requires a Hamiltonian input')
-        results = []
-        for k in range(dim):
-            psi_k = V[:, k]
-            print(f"\n=== Running QPE for eigenstate {k} ===")
+        record["total_time_s"] = time.time() - t_start
+        pu.save_record(json_path, record)
+        print(f"\nLog: {main_log}")
+        print(f"JSON: {json_path}")
 
-            # create per-eigenstate filename for the PNG (no per-eigenstate log)
-            timestamp = time.strftime("%Y-%m-%d_%H.%M.%S")
-            output_file = results_root / f"{timestamp}_eigenstate_{k}.png"
-            print(f"Writing plot to: {output_file.name} and appending run info to: {main_log.name}")
-
-            # Append all prints (including those from run_qpe and plot) into the main_log
-            with open(main_log, 'a', encoding='utf-8') as lf:
-                with redirect_stdout(lf):
-                    print(f"\n=== Eigenstate {k} run ===")
-                    print(f"Output directory: {results_root}")
-                    print(f"Using psi index: {k}")
-                    counts_k, circuit_k = run_qpe(psi_vector=psi_k, U=U, n=args.n, shots=args.shots)
-
-                    # compute estimated phase
-                    all_k = np.arange(0, 2**args.n)
-                    counts_array_k = np.zeros(2**args.n, dtype=int)
-                    for bitstring, c in counts_k.items():
-                        counts_array_k[int(bitstring, 2)] = c
-                    best_k = int(np.argmax(counts_array_k))
-                    phi_est = best_k / (2**args.n)
-                    print(f"Eigenstate {k}: estimated phase = {best_k}/{2**args.n} = {phi_est:.6f}")
-                    print(f"Counts: {counts_array_k}")
-                    results.append((k, best_k, phi_est, counts_array_k))
-
-                    # verification vs expected phase from E
-                    try:
-                        expected_phi = ((-E[k] * t) / (2 * np.pi * h_bar)) % 1.0
-                        # circular difference
-                        d = abs(phi_est - expected_phi)
-                        print(f"Expected phase (from E): {expected_phi:.6f}")
-                        print(f"Phase difference: {d:.6e}")
-                        # energy estimate from measured phase
-                        E_est = - (phi_est) * 2 * np.pi * h_bar / t
-                        print(f"Estimated energy from phi: E_est = {E_est:.6e}")
-                    except Exception as _:
-                        print("Could not compute expected phase (missing E/t/hbar)")
-
-                    # write plot to file in results_root
-                    plot(counts_array_k, best_k=best_k, all_k=all_k, phi_est=phi_est, n=args.n, shots=args.shots, output_dir=str(output_file))
-
-            # brief terminal summary pointing to the saved plot and that main_log was appended
-            print(f"Appended run info to: {main_log}")
-            print(f"Saved plot: {output_file}\n")
-        # results contains tuples for each eigenstate if needed later
-    else:
-        # Single run: append details to main_log and save the PNG in results_root
-        timestamp = time.strftime("%Y-%m-%d_%H.%M.%S")
-        output_file = results_root / f"{timestamp}_single_run.png"
-        with open(main_log, 'a', encoding='utf-8') as lf:
-            with redirect_stdout(lf):
-                print("=== Single run ===")
-                print(f"Output directory: {results_root}")
-                if args.psi_coefs is not None and args.psi_eig is not None:
-                    print(f"Overriding psi with custom coefficients: {args.psi_coefs} for eigenvector indices: {args.psi_eig} ")
-                    psi_coefs = [complex(c.strip()) for c in args.psi_coefs.split(',')]
-                    psi_eig_indices = [int(i.strip()) for i in args.psi_eig.split(',')]
-                    if len(psi_coefs) != len(psi_eig_indices):
-                        raise ValueError("Length of psi-coefs and psi-eig must match")
-                    if len(psi_coefs) != dim:
-                            print(f"ERROR: --psi-coefs must contain exactly {dim} coefficients (one per eigenvector) when --psi-eig is not used.")
-                            print("Example: --psi-coefs 'c0,c1,...,c{dim-1}'")
-                            raise ValueError("Wrong number of coefficients for --psi-coefs")
-                    psi = np.zeros(dim, dtype=np.complex128)
-                    for coef, eig_idx in zip(psi_coefs, psi_eig_indices):
-                        psi += coef * V[:, eig_idx] # I take all the values on the column eig_idx
-                    
-                counts, circuit = run_qpe(psi, U, n=args.n, shots=args.shots)
-
-                # compute estimated phase from counts
-                counts_array = np.zeros(2**args.n, dtype=int)
-                for bitstring, c in counts.items():
-                    counts_array[int(bitstring, 2)] = c
-                best_k = int(np.argmax(counts_array))
-                phi_est = best_k / (2**args.n)
-                print(f"Estimated phase: {best_k}/{2**args.n} = {phi_est:.6f}")
-                print(f"Most frequent count: {counts_array[best_k]}/{args.shots}")
-                try:
-                    print(circuit.draw(fold=80, output='text'))
-                except Exception:
-                    # some backends/circuit objects may not support textual drawing in this environment
-                    pass
-
-                # save plot into results_root
-                all_k = np.arange(0, 2**args.n)
-                plot(counts_array, best_k=best_k, all_k=all_k, phi_est=phi_est, n=args.n, shots=args.shots, output_dir=str(output_file))
-
-        print(f"Appended run info to: {main_log}")
-        print(f"Saved plot: {output_file}")
 
 if __name__ == "__main__":
     main()
