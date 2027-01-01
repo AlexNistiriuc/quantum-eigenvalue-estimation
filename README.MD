@@ -50,10 +50,11 @@ python -m vqe.vqe_code.run_from_molecule H2 --shots 2048 --ansatz twolocal
 python -m vqe.vqe_code.run_from_molecule H2 --method spsa --maxiter 400 --spsa-a 0.2 --spsa-c 0.1
 ```
 
-4. Run QPE:
+4. Run QPE (see `qpe/README_QPE.md` for all options):
 
 ```powershell
-python -m qpe.qpe_code.run_from_hamiltonian molecules/Hamiltonian_8x8_example.json
+python -m qpe.qpe_code.run_from_hamiltonian molecules/Hamiltonian_8x8_example.json --n 5
+python -m qpe.qpe_code.run_from_molecule molecules/H2_sto-3g_qubit_hamiltonian.json --n 5 --seed 1
 ```
 
 5. Run the full VQE→QPE pipeline:
@@ -63,4 +64,4 @@ python main.py --vqe-source molecule --vqe-input H2 --vqe-shots 1024 --vqe-ansat
 python main.py --vqe-source hamiltonian --vqe-input molecules/Hamiltonian_8x8_example.json --vqe-maxiter 500 --qpe-n 5
 ```
 
-Results and logs are written to `qpe/qpe_results/` and `vqe/vqe_results/`.
+Results and logs are written to `qpe/qpe_results/`, `vqe/vqe_results/` and, for `main.py`, `results/`.
