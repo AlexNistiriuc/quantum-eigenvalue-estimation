@@ -16,6 +16,8 @@ main.py lives here, so the three scripts cannot drift apart.
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import sys
 import time
@@ -51,6 +53,65 @@ class _Tee:
     def flush(self):
         for s in self.streams:
             s.flush()
+
+
+def run_timestamp():
+    return time.strftime("%Y-%m-%d_%H.%M.%S")
+
+
+def _stem_candidates(timestamp):
+    yield timestamp
+    i = 2
+    while True:
+        yield f"{timestamp}_{i}"
+        i += 1
+
+
+def reserve_run_stem(results_root, timestamp=None, log_suffix="_run.log"):
+    """Reserve a unique base name for the log, JSON and PNG files of one run.
+
+    The log file is created with O_CREAT | O_EXCL, which is atomic: two runs
+    started in the same second (even in parallel processes) can never get the
+    same name. The second one gets <timestamp>_2, then _3, ... A stem is also
+    skipped when other files already use it (e.g. a PNG of an older run).
+    Returns (stem, log_path); the log file exists and is empty.
+    """
+    results_root = Path(results_root)
+    results_root.mkdir(parents=True, exist_ok=True)
+    timestamp = timestamp or run_timestamp()
+    for stem in _stem_candidates(timestamp):
+        log_path = results_root / f"{stem}{log_suffix}"
+        try:
+            fd = os.open(log_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        # files "<stem>_<something>" of other runs; "<stem>_<k>_..." belongs to another stem
+        other_stem = re.compile(re.escape(stem) + r"_\d+_")
+        taken = [p for p in results_root.glob(f"{glob_escape(stem)}_*")
+                 if p != log_path and not other_stem.match(p.name)]
+        if taken:
+            os.remove(log_path)
+            continue
+        return stem, log_path
+
+
+def reserve_run_dir(parent, timestamp=None):
+    """Create a unique directory parent/<timestamp>[_2, _3, ...] atomically (mkdir)."""
+    parent = Path(parent)
+    parent.mkdir(parents=True, exist_ok=True)
+    timestamp = timestamp or run_timestamp()
+    for stem in _stem_candidates(timestamp):
+        path = parent / stem
+        try:
+            path.mkdir()
+        except FileExistsError:
+            continue
+        return path
+
+
+def glob_escape(text):
+    return re.sub(r"([\[\]*?])", r"[\1]", text)
 
 
 @contextmanager

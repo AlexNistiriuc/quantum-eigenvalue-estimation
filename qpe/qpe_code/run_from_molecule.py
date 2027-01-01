@@ -183,9 +183,9 @@ def main(argv=None):
     # results directory per-molecule
     results_root = base_dir.parent / 'qpe_results' / mol_path.stem
     results_root.mkdir(parents=True, exist_ok=True)
-    timestamp = time.strftime('%Y-%m-%d_%H.%M.%S')
-    main_log = results_root / f'{timestamp}_run.log'
-    json_path = results_root / f'{timestamp}_run.json'
+    # one unique base name for log, JSON and PNG of this run (safe with parallel runs)
+    stem, main_log = pu.reserve_run_stem(results_root)
+    json_path = results_root / f'{stem}_run.json'
     t_start = time.time()
 
     with pu.tee_output(main_log, 'w'):
@@ -318,7 +318,7 @@ def main(argv=None):
         else:
             print(f"Circuit: {circuit.num_qubits} qubits, ops {dict(circuit.count_ops())} (too large to draw)")
 
-        output_file = results_root / f'{timestamp}_molecule_single_run.png'
+        output_file = results_root / f'{stem}_molecule_single_run.png'
         e_peak = est['peak']['energy']
         plot(counts_arr, best_k=est['peak_l'], n=n, shots=args.shots, output_dir=str(output_file),
              energy=e_peak, total_energy=None if nuc_energy is None else e_peak + nuc_energy)

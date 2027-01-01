@@ -369,9 +369,8 @@ def main(argv=None):
     args = parse_args(argv)
 
     pipeline_name = _resolve_pipeline_name(args)
-    timestamp = time.strftime("%Y-%m-%d_%H.%M.%S")
-    output_dir = RESULTS_DIR / pipeline_name / timestamp
-    output_dir.mkdir(parents=True, exist_ok=True)
+    # unique run directory results/<name>/<timestamp>[_2, _3, ...], safe with parallel runs
+    output_dir = pu.reserve_run_dir(RESULTS_DIR / pipeline_name)
     t_start = time.time()
 
     H, min_energy, best_cirq, _energy_scale = _run_vqe(args, output_dir)

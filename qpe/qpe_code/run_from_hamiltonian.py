@@ -91,9 +91,9 @@ def main(argv=None):
 
     results_root = REPO_ROOT / "qpe" / "qpe_results" / path.stem
     results_root.mkdir(parents=True, exist_ok=True)
-    timestamp = time.strftime("%Y-%m-%d_%H.%M.%S")
-    main_log = results_root / f"{timestamp}_run.log"
-    json_path = results_root / f"{timestamp}_run.json"
+    # one unique base name for log, JSON and PNGs of this run (safe with parallel runs)
+    stem, main_log = pu.reserve_run_stem(results_root)
+    json_path = results_root / f"{stem}_run.json"
     t_start = time.time()
 
     with pu.tee_output(main_log, "w"):
@@ -171,13 +171,13 @@ def main(argv=None):
             for k in range(dim):
                 print(f"\n=== Eigenstate {k} run ===")
                 entry, _ = one_run(V[:, k].astype(np.complex128), f"eigenvector v{k}",
-                                   f"{timestamp}_eigenstate_{k}.png")
+                                   f"{stem}_eigenstate_{k}.png")
                 entry["eigenstate_index"] = k
                 record["eigenstates"].append(entry)
         else:
             psi, description = select_state(args, V)
             print("\n=== Single run ===")
-            entry, circuit = one_run(psi, description, f"{timestamp}_single_run.png")
+            entry, circuit = one_run(psi, description, f"{stem}_single_run.png")
             record["run"] = entry
             if circuit.size() <= 40:
                 print(circuit.draw(fold=80, output='text'))
