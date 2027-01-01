@@ -43,7 +43,7 @@ def is_power_of_two(n):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Run QPE from a Hamiltonian JSON file.")
     parser.add_argument('hamiltonian', nargs='?', default=None,
-                        help=f'Path to the Hamiltonian JSON (default: {DEFAULT_INPUT.relative_to(REPO_ROOT)}).')
+                        help='Path to the Hamiltonian JSON (default: molecules/Hamiltonian_8x8_example.json).')
     parser.add_argument('--n', type=int, default=4, help='Number of phase (ancilla) qubits.')
     parser.add_argument('--shots', type=int, default=1024, help='Number of shots (measurements).')
     parser.add_argument('--evec-index', type=int, default=None,
@@ -143,12 +143,12 @@ def main(argv=None):
                                 trotter={"used": False, "steps": None}, aliasing=alias, nuc_energy=None)
         record["input_file"] = str(path)
 
-        def one_run(psi, description, png_name):
+        def one_run(psi, description, png_name, seed):
             levels = pu.eigen_levels(E, V, psi)
             print(f"\nInitial state: {description}")
             pu.print_levels(levels)
             t0 = time.time()
-            counts, circuit = run_qpe(psi, U, n=n, shots=args.shots, power_mode=args.power_mode, seed=args.seed)
+            counts, circuit = run_qpe(psi, U, n=n, shots=args.shots, power_mode=args.power_mode, seed=seed)
             elapsed = time.time() - t0
             counts_arr = pu.counts_to_array(counts, n)
             weights = np.abs(V.conj().T @ psi) ** 2
@@ -162,6 +162,7 @@ def main(argv=None):
             entry = pu.run_entry(counts_arr, theory, est, ref, None, n, elapsed)
             entry["initial_state"] = pu.state_record(description, psi, levels)
             entry["plot"] = str(output_file)
+            entry["seed"] = seed
             return entry, circuit
 
         if args.run_all_eigenstates:
@@ -170,14 +171,15 @@ def main(argv=None):
             record["eigenstates"] = []
             for k in range(dim):
                 print(f"\n=== Eigenstate {k} run ===")
+                # with --seed S the k-th eigenstate uses S + k
                 entry, _ = one_run(V[:, k].astype(np.complex128), f"eigenvector v{k}",
-                                   f"{stem}_eigenstate_{k}.png")
+                                   f"{stem}_eigenstate_{k}.png", pu.eigenstate_seed(args.seed, k))
                 entry["eigenstate_index"] = k
                 record["eigenstates"].append(entry)
         else:
             psi, description = select_state(args, V)
             print("\n=== Single run ===")
-            entry, circuit = one_run(psi, description, f"{stem}_single_run.png")
+            entry, circuit = one_run(psi, description, f"{stem}_single_run.png", args.seed)
             record["run"] = entry
             if circuit.size() <= 40:
                 print(circuit.draw(fold=80, output='text'))

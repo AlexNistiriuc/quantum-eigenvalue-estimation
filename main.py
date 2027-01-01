@@ -509,12 +509,12 @@ def main(argv=None):
             th_phases = pu.energy_to_phase(eigvals, t, hbar)
             Z = eigvecs
 
-        def _run_one_qpe(psi_vec, run_label, plot_path):
+        def _run_one_qpe(psi_vec, run_label, plot_path, seed):
             levels = pu.eigen_levels(eigvals, eigvecs, psi_vec)
             print("=" * 15 + f" QPE results ({run_label}) " + "=" * 15)
             pu.print_levels(levels)
             start_time = time.time()
-            counts, circuit = run_qpe(psi_vec, U, n=n, shots=shots, power_mode=args.qpe_power_mode, seed=args.qpe_seed)
+            counts, circuit = run_qpe(psi_vec, U, n=n, shots=shots, power_mode=args.qpe_power_mode, seed=seed)
             elapsed = time.time() - start_time
 
             counts_array = _counts_to_array(counts, n)
@@ -531,6 +531,7 @@ def main(argv=None):
 
             entry = pu.run_entry(counts_array, theory, est, ref, nuc_energy, n, elapsed)
             entry["circuit_summary"] = circuit_info
+            entry["seed"] = seed
             entry["initial_state"] = pu.state_record(run_label, psi_vec, levels)
             if trotter_used:
                 entry["trotter"] = pu.trotter_diagnostics(U, U_exact, eigvecs[:, ref["indices"]], t, h_I, hbar)
@@ -558,7 +559,8 @@ def main(argv=None):
             for k in range(dim):
                 psi_k = _normalize_statevector(eigvecs[:, k])
                 plot_k = output_dir / f"qpe_results_eigenstate_{k}.png"
-                entry = _run_one_qpe(psi_k, f"eigenstate_{k}", plot_k)
+                # with --qpe-seed S the k-th eigenstate uses S + k
+                entry = _run_one_qpe(psi_k, f"eigenstate_{k}", plot_k, pu.eigenstate_seed(args.qpe_seed, k))
                 entry["eigenstate_index"] = k
                 record["eigenstates"].append(entry)
             summary = {"system_or_file": str(pipeline_name), "n_phase": n, "shots": shots,
@@ -571,7 +573,7 @@ def main(argv=None):
                 raise ValueError(f"--qpe-eigenstate-to-overlap must be between 0 and {dim-1}.")
             overlap_value = float(abs(np.vdot(eigvecs[:, overlap_target], psi)) ** 2)
             print(f"Overlap |<E_{overlap_target}|psi>|^2 = {overlap_value:.6f}")
-            entry = _run_one_qpe(psi, psi_source, qpe_plot_path)
+            entry = _run_one_qpe(psi, psi_source, qpe_plot_path, args.qpe_seed)
             record["run"] = entry
             est = entry["estimates"]
             summary = {"system_or_file": str(pipeline_name), "n_phase": n, "shots": shots,

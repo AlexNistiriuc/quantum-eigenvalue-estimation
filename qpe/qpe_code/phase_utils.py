@@ -542,6 +542,11 @@ def trotter_diagnostics(U_trotter, U_exact, ref_vectors, tau, h_I, hbar=1.0):
 # B9: run records
 # --------------------------------------------------------------------------
 
+def eigenstate_seed(seed, k):
+    """Seed of the k-th eigenstate run with --run-all-eigenstates: S + k, or None without --seed."""
+    return None if seed is None else int(seed) + int(k)
+
+
 def git_commit():
     try:
         h = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True,
