@@ -48,7 +48,7 @@ def h2():
 
 @pytest.fixture(scope="session")
 def lih8():
-    return _load("LiH_sto-3g_qubit_hamiltonian_lighter.json")
+    return _load("LiH_lighter_sto-3g_qubit_hamiltonian.json")
 
 
 def basis_state(bits):

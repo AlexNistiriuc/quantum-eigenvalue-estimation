@@ -11,7 +11,7 @@ for g in seps:
     MX.append(max(map(abs,a['fit'])))
 print({k:np.round(v,3).tolist() for k,v in Q.items()});print('max fit',np.round(MX,3))
 # LiH
-DL=json.load(open(REPO/"molecules/LiH_sto-3g_qubit_hamiltonian_lighter.json"));q=DL['qubit_hamiltonian'];HL=build_h_from_qubit_hamiltonian(q);EL,VL=np.linalg.eigh(HL);hI=pu.identity_coefficient(q);L=pu.pauli_lambda(q)
+DL=json.load(open(REPO/"molecules/LiH_lighter_sto-3g_qubit_hamiltonian.json"));q=DL['qubit_hamiltonian'];HL=build_h_from_qubit_hamiltonian(q);EL,VL=np.linalg.eigh(HL);hI=pu.identity_coefficient(q);L=pu.pauli_lambda(q)
 print({k:v for k,v in DL.items() if k!='qubit_hamiltonian'})
 cx=lambda q:sum(2*(sum(c!='I' for c in s)-1)+2 for s in q if set(s)!={'I'});print('CNOT per passo H2',cx(QH),'LiH',cx(q),'stringhe',len(QH),len(q))
 from qpe.qpe_code.run_from_molecule import pauli_string_to_matrix
