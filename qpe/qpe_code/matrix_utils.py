@@ -1,14 +1,12 @@
 import numpy as np
 
 def eigendecompose(H: np.ndarray):
-    # Returns eigenvalues (E) and eigenvectors (columns of V)
-    E, V = np.linalg.eig(H)
-    # normalize columns
-    V = V / np.linalg.norm(V, axis=0)
+    # Hermitian H: eigh gives real eigenvalues (ascending) and orthonormal eigenvectors (columns of V)
+    E, V = np.linalg.eigh(H)
     return E, V
 
 def unitary_eigenphases(U: np.ndarray):
-    # U eigen-decomposition and phases phi in [0,1)
+    # U eigen-decomposition and phases phi in [0,1); U is not Hermitian, so eig is used here
     evals, evecs = np.linalg.eig(U)
     # angle -> phi
     phis = (np.angle(evals) / (2*np.pi)) % 1.0
