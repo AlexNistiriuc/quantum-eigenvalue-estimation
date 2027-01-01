@@ -1,4 +1,4 @@
-qiskit>=0.40.0
+qiskit>=1.0,<3
 qiskit-aer>=0.13.0
 qiskit-nature>=0.7.0
 numpy>=1.23.0
